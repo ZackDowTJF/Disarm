@@ -603,7 +603,7 @@ html[data-mode=light] .tl .dot{fill:transparent}
     stg.classList.add('bill-on'); fit(); requestAnimationFrame(fit); setTimeout(fit, 900);
   };
   // shrink the panel's text until it fits without a scroll bar
-  const fit = () => { if (cur.i < 0) return; let f = 1; dlg.style.overflowY = ''; dlg.style.setProperty('--fs', f); while (f > .5 && (dlg.scrollHeight > dlg.clientHeight || dlg.scrollWidth > dlg.clientWidth)) { f = +(f - .03).toFixed(2); dlg.style.setProperty('--fs', f); } if (dlg.scrollHeight > dlg.clientHeight) dlg.style.overflowY = 'auto'; };
+  const fit = () => { if (cur.i < 0) return; let f = 1; dlg.style.overflowY = ''; dlg.style.setProperty('--fs', f); while (f > .4 && (dlg.scrollHeight > dlg.clientHeight || dlg.scrollWidth > dlg.clientWidth)) { f = +(f - .03).toFixed(2); dlg.style.setProperty('--fs', f); } if (dlg.scrollHeight > dlg.clientHeight) dlg.style.overflowY = 'auto'; };
   addEventListener('resize', () => requestAnimationFrame(fit));
   const pick = e => { const g = e.target.closest && e.target.closest('.tl g[data-i]'); if (g && !g.classList.contains('off')) { e.preventDefault(); +g.dataset.i === cur.i ? close() : open(+g.dataset.i); return true; } };
   document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.tl') && pick(e)) return; if (cur.i > -1 && !(e.target.closest && e.target.closest('#bill'))) close(); });
@@ -682,6 +682,79 @@ html[data-mode=light] .tl .dot{fill:transparent}
     if (a.dataset.bill) { setTimeout(() => { const tq = document.getElementById('lt-q'); tq.value = a.dataset.bill; tq.dispatchEvent(new Event('input')); const row = [...document.querySelectorAll('#lt-b tr')].find(tr => tr.querySelector('td.n') && tr.querySelector('td.n').textContent.trim() === a.dataset.bill); if (row) { const d = row.querySelector('details'); if (d) d.open = true; row.scrollIntoView({ block: 'center' }); } }, 60); }
     if (a.dataset.pg) { const n = +a.dataset.pg; if (n > 1) setTimeout(() => { const p = document.querySelectorAll('#docpages .page')[n - 1]; if (p) p.scrollIntoView({ block: 'start' }); }, 120); }
   });
+}
+</script>
+<script>
+// Home snap scrolling: each swipe, wheel flick or key press moves exactly one step and locks there:
+// intro -> second screen -> timeline -> (native scroll to the footer). Input during a glide is ignored.
+// With a bill open on the timeline, the first upward swipe only closes the bill.
+{
+  const home = document.getElementById('page-home'), stage = document.getElementById('stage');
+  const DUR = 520, P2 = 0.27, eio = t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+  let busy = false, quietUntil = 0, lastWheel = 0;
+  const range = () => home.offsetHeight - stage.offsetHeight;
+  const stops = () => { const r = range(); return [0, Math.round(P2 / 1.15 * r), r]; };
+  const active = () => !home.hidden && home.offsetParent !== null && document.getElementById('srch').hidden;
+  const billOpen = () => stage.classList.contains('bill-on');
+  const closeBill = () => { const x = document.querySelector('#bill .x'); if (x) x.click(); };
+  // where one step in this direction goes (stops count as reached within 4px); undefined = let the page scroll natively
+  const target = dir => {
+    const s = stops(), r = s[2], y = scrollY;
+    if (dir > 0) return s.find(v => v > y + 4);
+    if (y > r + 4) return y < r + innerHeight ? r : undefined;   // coming back up from the footer: stop at the timeline
+    return [...s].reverse().find(v => v < y - 4);
+  };
+  const glide = to => {
+    busy = true; const from = scrollY, t0 = performance.now();
+    const f = now => { const t = Math.min(1, (now - t0) / DUR); scrollTo(0, Math.round(from + (to - from) * eio(t))); if (t < 1) requestAnimationFrame(f); else { busy = false; quietUntil = performance.now() + 280; } };
+    requestAnimationFrame(f);
+  };
+  // returns true when the gesture was handled here (the page must not scroll natively)
+  const step = dir => {
+    if (dir < 0 && billOpen() && Math.abs(scrollY - range()) <= 4) { closeBill(); quietUntil = performance.now() + 280; return true; }
+    const to = target(dir); if (to == null) return false;
+    if (billOpen()) closeBill();
+    glide(to); return true;
+  };
+  const handles = dir => busy || (dir < 0 && billOpen() && Math.abs(scrollY - range()) <= 4) || target(dir) != null;
+  addEventListener('wheel', e => {
+    if (!active() || e.ctrlKey) return;
+    const dir = Math.sign(e.deltaY), now = performance.now();
+    if (!dir || !handles(dir)) return;
+    e.preventDefault();
+    const gap = now - lastWheel; lastWheel = now;
+    // trackpad momentum keeps sending wheel events: wait for a pause before another step
+    if (busy || now < quietUntil || gap < 120 && now < quietUntil + 400) { quietUntil = Math.max(quietUntil, now + 120); return; }
+    step(dir);
+  }, { passive: false });
+  let ty = null, fired = false;
+  addEventListener('touchstart', e => { ty = e.touches.length === 1 ? e.touches[0].clientY : null; fired = false; }, { passive: true });
+  addEventListener('touchmove', e => {
+    if (ty == null || !active()) return;
+    const dy = ty - e.touches[0].clientY, dir = Math.sign(dy);
+    if (fired || busy) { e.preventDefault(); return; }   // one step per swipe
+    if (!dir || !handles(dir)) return;
+    // a bill panel whose text could not be shrunk to fit keeps its own scrolling until it reaches its end
+    const bl = e.target.closest && e.target.closest('#bill'); if (bl && (dir < 0 ? bl.scrollTop > 0 : bl.scrollTop + bl.clientHeight < bl.scrollHeight - 1)) return;
+    e.preventDefault();
+    if (Math.abs(dy) > 10 && performance.now() >= quietUntil) { fired = true; step(dir); }
+  }, { passive: false });
+  addEventListener('touchend', () => { ty = null; }, { passive: true });
+  addEventListener('keydown', e => {
+    if (!active() || e.target.closest && e.target.closest('input,select,textarea,[contenteditable]')) return;
+    const dir = ['ArrowDown', 'PageDown', ' '].includes(e.key) && !e.shiftKey ? 1 : ['ArrowUp', 'PageUp'].includes(e.key) || (e.key === ' ' && e.shiftKey) ? -1 : 0;
+    if (!dir || !handles(dir)) return;
+    e.preventDefault(); if (!busy) step(dir);
+  });
+  // if the browser moves the page up off the timeline on its own (a swipe it scrolled before it could be caught), finish that as one step
+  let prevY = scrollY;
+  addEventListener('scroll', () => {
+    const r = range();
+    if (!busy && active() && Math.abs(prevY - r) <= 1 && scrollY < r - 6) step(-1);
+    prevY = scrollY;
+  }, { passive: true });
+  // the Scroll cue moves on one step
+  const cue = document.getElementById('cue'); if (cue) { cue.style.cursor = 'pointer'; cue.addEventListener('click', () => { if (!busy && active()) step(1); }); }
 }
 </script>
 
